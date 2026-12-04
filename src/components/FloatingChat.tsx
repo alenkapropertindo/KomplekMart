@@ -1,5 +1,4 @@
 import React from 'react';
-import { MessageCircle } from 'lucide-react';
 import { UserProfile } from '../types';
 
 interface FloatingChatProps {
@@ -26,12 +25,13 @@ export default function FloatingChat({ user }: FloatingChatProps) {
         rel="noopener noreferrer"
         aria-label="Chat WhatsApp Layanan KomplekMart"
         title="Chat langsung via WhatsApp (082371068831)"
-        className="w-13 h-13 sm:w-14 sm:h-14 bg-[#25D366] hover:bg-[#1ebe5d] text-white rounded-full flex items-center justify-center cursor-pointer relative shadow-xl active:scale-95 transition-all"
+        className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#25D366] flex items-center justify-center cursor-pointer shadow-xl hover:scale-105 active:scale-95 transition-all"
       >
-        <MessageCircle className="w-6 h-6 stroke-[2.3]" />
-        <span className="absolute -top-2 -right-1 bg-[#25D366] text-white text-[9px] font-black px-2 py-0.5 rounded-full border-2 border-white shadow-sm">
-          WA
-        </span>
+        <img
+          src="/assets/aistudio/image_eb1cb943.png"
+          alt="WhatsApp KomplekMart"
+          className="w-full h-full object-cover scale-125 select-none pointer-events-none"
+        />
       </a>
     </div>
   );
