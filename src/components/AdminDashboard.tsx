@@ -133,6 +133,33 @@ export default function AdminDashboard({
   const completedItemDropdownRef = useRef<HTMLDivElement | null>(null);
   const [residentSearch, setResidentSearch] = useState('');
 
+  // Overview period filter state (Hari Ini, Minggu Tertentu, Bulan Tertentu)
+  const formatLocalISO = (d: Date): string => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+  const getTodayISO = (): string => formatLocalISO(new Date());
+  const getCurrentWeekISO = (): string => {
+    const now = new Date();
+    const d = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+    const dayNum = d.getUTCDay() || 7;
+    d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+    return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+  };
+  const getCurrentMonthISO = (): string => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  };
+
+  const [overviewPeriodMode, setOverviewPeriodMode] = useState<'today' | 'week' | 'month'>('today');
+  const [overviewWeek, setOverviewWeek] = useState<string>(() => getCurrentWeekISO());
+  const [overviewMonth, setOverviewMonth] = useState<string>(() => getCurrentMonthISO());
+  const [overviewSearch, setOverviewSearch] = useState('');
+
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (
@@ -176,6 +203,20 @@ export default function AdminDashboard({
   // Flash sale form states
   const [selectedDiscountProduct, setSelectedDiscountProduct] = useState('');
   const [discountPercent, setDiscountPercent] = useState('15');
+  const [promoSearch, setPromoSearch] = useState('');
+
+  const promoProducts = useMemo(() => {
+    const query = promoSearch.trim().toLowerCase();
+    return [...products]
+      .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }))
+      .filter(p => {
+        if (!query) return true;
+        return (
+          p.name.toLowerCase().includes(query) ||
+          p.category.toLowerCase().includes(query)
+        );
+      });
+  }, [products, promoSearch]);
 
   // Support list simulations
   const supportConversations = useMemo(() => [
@@ -183,20 +224,6 @@ export default function AdminDashboard({
     { customer: 'Ani Wijaya', block: 'C2 No.5', msg: 'Telur ayamnya pecah satu pas diantar tadi, boleh minta ganti?', time: '10 mins ago' },
     { customer: 'Dewi Lestari', block: 'A1 No.2', msg: 'Terimakasih beras wangi pandannya pulen sekali!', time: '1 hour ago' }
   ], []);
-
-  // Compute stats dynamically
-  const stats = useMemo(() => {
-    const totalRevenue = orders.reduce((sum, o) => o.status === 'Selesai' ? sum + o.total : sum, 0);
-    const lowStockItems = products.filter(p => (p.left ?? 0) <= 5);
-    const pendingOrders = orders.filter(o => o.status !== 'Selesai');
-    
-    return {
-      revenue: totalRevenue || 1485000,
-      totalOrders: orders.length,
-      pendingCount: pendingOrders.length,
-      lowStockCount: lowStockItems.length
-    };
-  }, [orders, products]);
 
   const handleUpdateStatus = (orderId: string, currentStatus: string) => {
     let next: 'Diproses' | 'Diantar' | 'Selesai' = 'Diproses';
@@ -437,6 +464,178 @@ export default function AdminDashboard({
     };
   }, [completedTransactionRows]);
 
+  const getWeekDateRange = (weekStr: string): { start: string; end: string } | null => {
+    const match = /^(\d{4})-W(\d{2})$/.exec(weekStr.trim());
+    if (!match) return null;
+    const year = parseInt(match[1], 10);
+    const week = parseInt(match[2], 10);
+    if (isNaN(year) || isNaN(week) || week < 1 || week > 53) return null;
+    const jan4 = new Date(year, 0, 4);
+    const jan4Day = jan4.getDay() || 7;
+    const mondayWeek1 = new Date(year, 0, 4 - (jan4Day - 1));
+    const monday = new Date(mondayWeek1.getFullYear(), mondayWeek1.getMonth(), mondayWeek1.getDate() + (week - 1) * 7);
+    const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+    return {
+      start: formatLocalISO(monday),
+      end: formatLocalISO(sunday)
+    };
+  };
+
+  const formatShortIndonesianDate = (isoDate: string): string => {
+    if (!isoDate) return '';
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (!y || !m || !d) return isoDate;
+    const dt = new Date(y, m - 1, d);
+    return dt.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  const getOrderLocalISO = (ord: Order): string => {
+    const fromDate = normalizeOrderDateToISO(ord.date);
+    if (fromDate) return fromDate;
+    if (ord.createdAt) {
+      const parsed = new Date(ord.createdAt);
+      if (!isNaN(parsed.getTime())) {
+        return formatLocalISO(parsed);
+      }
+    }
+    return '';
+  };
+
+  const overviewPeriodInfo = useMemo(() => {
+    const todayISO = getTodayISO();
+    if (overviewPeriodMode === 'today') {
+      return {
+        badgeSuffix: 'Hari Ini',
+        subtitle: formatShortIndonesianDate(todayISO),
+        weekRange: null as { start: string; end: string } | null,
+        todayISO
+      };
+    }
+    if (overviewPeriodMode === 'week') {
+      const range = getWeekDateRange(overviewWeek);
+      return {
+        badgeSuffix: 'Minggu Terpilih',
+        subtitle: range
+          ? `${formatShortIndonesianDate(range.start)} - ${formatShortIndonesianDate(range.end)}`
+          : overviewWeek,
+        weekRange: range,
+        todayISO
+      };
+    }
+    const [y, m] = overviewMonth.split('-').map(Number);
+    const monthLabel = y && m
+      ? new Date(y, m - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
+      : overviewMonth;
+    return {
+      badgeSuffix: 'Bulan Terpilih',
+      subtitle: monthLabel,
+      weekRange: null as { start: string; end: string } | null,
+      todayISO
+    };
+  }, [overviewPeriodMode, overviewWeek, overviewMonth]);
+
+  const overviewPeriodCompletedRows = useMemo(() => {
+    const rows: Array<{
+      rowKey: string;
+      orderId: string;
+      itemIndex: number;
+      date: string;
+      time?: string;
+      customerName: string;
+      address: string;
+      phone: string;
+      productName: string;
+      quantity: number;
+      price: number;
+      totalPrice: number;
+      costPrice: number;
+      profit: number;
+    }> = [];
+
+    orders
+      .filter(o => o.status === 'Selesai')
+      .forEach(ord => {
+        const iso = getOrderLocalISO(ord);
+        if (!iso) return;
+
+        if (overviewPeriodMode === 'today') {
+          if (iso !== overviewPeriodInfo.todayISO) return;
+        } else if (overviewPeriodMode === 'week') {
+          const range = overviewPeriodInfo.weekRange;
+          if (!range || iso < range.start || iso > range.end) return;
+        } else if (overviewPeriodMode === 'month') {
+          if (!overviewMonth || !iso.startsWith(overviewMonth)) return;
+        }
+
+        ord.items.forEach((it, idx) => {
+          const matchedProd = products.find(
+            p => p.name.trim().toLowerCase() === it.productName.trim().toLowerCase()
+          );
+          const unitCost = it.costPrice !== undefined ? Number(it.costPrice) : Number(matchedProd?.costPrice ?? 0);
+          const totalPrice = Number(it.price) * Number(it.quantity);
+          const profit = (Number(it.price) - unitCost) * Number(it.quantity);
+
+          rows.push({
+            rowKey: `${ord.id}_${idx}`,
+            orderId: ord.id,
+            itemIndex: idx,
+            date: ord.date,
+            time: ord.time,
+            customerName: ord.customerName,
+            address: ord.address,
+            phone: ord.phone || '-',
+            productName: it.productName,
+            quantity: Number(it.quantity),
+            price: Number(it.price),
+            totalPrice,
+            costPrice: unitCost,
+            profit
+          });
+        });
+      });
+
+    return rows;
+  }, [orders, products, overviewPeriodMode, overviewMonth, overviewPeriodInfo]);
+
+  const overviewSummary = useMemo(() => {
+    const uniqueOrderIds = new Set(overviewPeriodCompletedRows.map(r => r.orderId));
+    const totalRevenue = overviewPeriodCompletedRows.reduce((sum, r) => sum + r.totalPrice, 0);
+    const totalProfit = overviewPeriodCompletedRows.reduce((sum, r) => sum + r.profit, 0);
+    const totalQty = overviewPeriodCompletedRows.reduce((sum, r) => sum + r.quantity, 0);
+    const marginPercent = totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 1000) / 10 : 0;
+    return {
+      transactionCount: uniqueOrderIds.size,
+      totalRevenue,
+      totalProfit,
+      totalQty,
+      marginPercent
+    };
+  }, [overviewPeriodCompletedRows]);
+
+  const overviewFilteredRows = useMemo(() => {
+    const query = overviewSearch.trim().toLowerCase();
+    if (!query) return overviewPeriodCompletedRows;
+    return overviewPeriodCompletedRows.filter(row =>
+      row.customerName.toLowerCase().includes(query) ||
+      row.orderId.toLowerCase().includes(query) ||
+      row.productName.toLowerCase().includes(query) ||
+      (row.address || '').toLowerCase().includes(query)
+    );
+  }, [overviewPeriodCompletedRows, overviewSearch]);
+
+  const overviewTableSummary = useMemo(() => {
+    const uniqueOrderIds = new Set(overviewFilteredRows.map(r => r.orderId));
+    const totalRevenue = overviewFilteredRows.reduce((sum, r) => sum + r.totalPrice, 0);
+    const totalProfit = overviewFilteredRows.reduce((sum, r) => sum + r.profit, 0);
+    const totalQty = overviewFilteredRows.reduce((sum, r) => sum + r.quantity, 0);
+    return {
+      transactionCount: uniqueOrderIds.size,
+      totalRevenue,
+      totalProfit,
+      totalQty
+    };
+  }, [overviewFilteredRows]);
+
   const filteredResidents = useMemo(() => {
     return residents.filter(res => 
       res.name.toLowerCase().includes(residentSearch.toLowerCase()) || 
@@ -558,210 +757,330 @@ export default function AdminDashboard({
         >
           {/***************************** TAB 1: OVERVIEW *****************************/}
           {activeTab === 'overview' && (
-            <div className="space-y-8">
-              {/* Stats Bento Grid */}
-              <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="p-5 bg-white border border-slate-100 rounded-3xl shadow-sm flex flex-col gap-1.5 hover:border-[#ff2d88] transition-all">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wide text-slate-400">Pemasukan Selesai</span>
-                  <div className="flex items-end justify-between">
-                    <span className="text-xl font-black text-slate-800">Rp {stats.revenue.toLocaleString('id-ID')}</span>
-                    <span className="text-emerald-600 text-xs font-bold pb-0.5 flex items-center gap-0.5">
-                      <TrendingUp className="w-3.5 h-3.5" /> +15%
-                    </span>
+            <div className="space-y-6">
+              {/* Period Filter Bar + Top KPI Badges */}
+              <section className="bg-white border border-slate-100 rounded-3xl shadow-sm p-5 space-y-5">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-800 uppercase tracking-wide flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-[#ff2d88]" />
+                      Filter Periode Ringkasan
+                    </h3>
+                    <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
+                      Periode aktif: <span className="text-slate-700 font-bold">{overviewPeriodInfo.subtitle}</span>
+                    </p>
                   </div>
-                  <div className="w-full h-1 bg-slate-100 mt-2 rounded-full overflow-hidden">
-                    <div className="h-full bg-emerald-500" style={{ width: '82%' }} />
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="inline-flex bg-slate-100 p-1 rounded-2xl border border-slate-200/70">
+                      <button
+                        type="button"
+                        onClick={() => setOverviewPeriodMode('today')}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                          overviewPeriodMode === 'today'
+                            ? 'bg-[#ff2d88] text-white shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Hari Ini
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOverviewPeriodMode('week')}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                          overviewPeriodMode === 'week'
+                            ? 'bg-[#ff2d88] text-white shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Minggu Tertentu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOverviewPeriodMode('month')}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                          overviewPeriodMode === 'month'
+                            ? 'bg-[#ff2d88] text-white shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Bulan Tertentu
+                      </button>
+                    </div>
+
+                    {overviewPeriodMode === 'week' && (
+                      <div className="flex items-center gap-2 bg-pink-50/70 border border-pink-200 rounded-2xl px-3 py-1.5">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#ff2d88]">Pilih Minggu</span>
+                        <input
+                          type="week"
+                          value={overviewWeek}
+                          onChange={(e) => {
+                            if (e.target.value) setOverviewWeek(e.target.value);
+                          }}
+                          className="bg-white border border-pink-200 rounded-xl px-2.5 py-1 text-xs font-bold text-slate-700 focus:outline-none focus:border-[#ff2d88]"
+                        />
+                      </div>
+                    )}
+
+                    {overviewPeriodMode === 'month' && (
+                      <div className="flex items-center gap-2 bg-pink-50/70 border border-pink-200 rounded-2xl px-3 py-1.5">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#ff2d88]">Pilih Bulan</span>
+                        <input
+                          type="month"
+                          value={overviewMonth}
+                          onChange={(e) => {
+                            if (e.target.value) setOverviewMonth(e.target.value);
+                          }}
+                          className="bg-white border border-pink-200 rounded-xl px-2.5 py-1 text-xs font-bold text-slate-700 focus:outline-none focus:border-[#ff2d88]"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                <div className="p-5 bg-white border border-slate-100 rounded-3xl shadow-sm flex flex-col gap-1.5 hover:border-[#ff2d88] transition-all">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wide text-slate-400">Total Transaksi</span>
-                  <div className="flex items-end justify-between">
-                    <span className="text-xl font-black text-slate-800">{stats.totalOrders} Pesanan</span>
-                    <span className="text-blue-600 text-[10px] font-bold bg-blue-50 px-2 py-0.5 rounded-full">
-                      Semua
+                {/* Top 3 Summary Badges */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="p-5 bg-gradient-to-br from-blue-50/90 via-white to-white border border-blue-100 rounded-3xl flex flex-col gap-2 hover:border-blue-300 transition-all">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-100 text-blue-700 text-[10px] font-extrabold uppercase tracking-wide">
+                        <ShoppingBag className="w-3.5 h-3.5" />
+                        Jumlah Transaksi {overviewPeriodInfo.badgeSuffix}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-400">
+                        {overviewSummary.totalQty} item
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-2xl font-black text-slate-900">
+                        {overviewSummary.transactionCount} Transaksi
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Transaksi selesai ({overviewPeriodInfo.subtitle})
                     </span>
                   </div>
-                  <div className="w-full h-1 bg-slate-100 mt-2 rounded-full overflow-hidden">
-                    <div className="h-full bg-blue-500" style={{ width: '70%' }} />
-                  </div>
-                </div>
 
-                <div className="p-5 bg-white border border-slate-100 rounded-3xl shadow-sm flex flex-col gap-1.5 hover:border-[#ff2d88] transition-all">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wide text-slate-400">Pesanan Diproses</span>
-                  <div className="flex items-end justify-between">
-                    <span className="text-xl font-black text-amber-600">{stats.pendingCount} Antrean</span>
-                    <span className="text-amber-600 text-[9px] font-bold bg-amber-50 px-2.5 py-0.5 rounded-full animate-pulse">
-                      Menunggu
+                  <div className="p-5 bg-gradient-to-br from-pink-50/90 via-white to-white border border-pink-100 rounded-3xl flex flex-col gap-2 hover:border-[#ff2d88] transition-all">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-pink-100 text-[#ff2d88] text-[10px] font-extrabold uppercase tracking-wide">
+                        <DollarSign className="w-3.5 h-3.5" />
+                        Total Omset {overviewPeriodInfo.badgeSuffix}
+                      </span>
+                      <span className="text-[10px] font-bold text-[#ff2d88] bg-pink-50 px-2 py-0.5 rounded-full">
+                        Selesai
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-2xl font-black text-[#ff2d88] font-mono">
+                        Rp {overviewSummary.totalRevenue.toLocaleString('id-ID')}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Akumulasi penjualan ({overviewPeriodInfo.subtitle})
                     </span>
                   </div>
-                  <div className="w-full h-1 bg-slate-100 mt-2 rounded-full overflow-hidden">
-                    <div className="h-full bg-amber-500" style={{ width: '45%' }} />
-                  </div>
-                </div>
 
-                <div className="p-5 bg-white border border-slate-100 rounded-3xl shadow-sm flex flex-col gap-1.5 hover:border-[#ff2d88] transition-all">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wide text-slate-400">Minim Stok (&lt;=5)</span>
-                  <div className="flex items-end justify-between">
-                    <span className="text-xl font-black text-rose-600">{stats.lowStockCount} Produk</span>
-                    <span className="text-rose-600 text-xs font-bold pb-0.5 flex items-center gap-0.5">
-                      <AlertTriangle className="w-3.5 h-3.5" /> Kritis
+                  <div className="p-5 bg-gradient-to-br from-emerald-50/90 via-white to-white border border-emerald-100 rounded-3xl flex flex-col gap-2 hover:border-emerald-300 transition-all">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-extrabold uppercase tracking-wide">
+                        <TrendingUp className="w-3.5 h-3.5" />
+                        Estimasi Keuntungan {overviewPeriodInfo.badgeSuffix}
+                      </span>
+                      <span className="text-[10px] font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                        Margin {overviewSummary.marginPercent}%
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-2xl font-black text-emerald-700 font-mono">
+                        Rp {overviewSummary.totalProfit.toLocaleString('id-ID')}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Selisih harga jual &amp; modal ({overviewPeriodInfo.subtitle})
                     </span>
-                  </div>
-                  <div className="w-full h-1 bg-slate-100 mt-2 rounded-full overflow-hidden">
-                    <div className="h-full bg-rose-500" style={{ width: '30%' }} />
                   </div>
                 </div>
               </section>
 
-              {/* Bento Row Split */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                
-                {/* Visual Status Pesanan Ringkas */}
-                <div className="lg:col-span-2 bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
-                  <div className="flex justify-between items-center pb-3 border-b border-slate-50">
-                    <div>
-                      <h3 className="text-sm font-black text-slate-800 uppercase tracking-wide">Antrean Pesanan Warga Terakhir</h3>
-                      <p className="text-[10px] text-slate-400 font-semibold">Tindakan cepat mengubah status di bawah ini</p>
+              {/* Rincian Transaksi Selesai */}
+              <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-5">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-800 uppercase tracking-wide flex items-center gap-2">
+                      <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600" />
+                      Rincian Transaksi Selesai
+                    </h3>
+                    <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
+                      Daftar detail item transaksi selesai untuk periode <span className="text-slate-600 font-bold">{overviewPeriodInfo.subtitle}</span>
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={overviewSearch}
+                        onChange={(e) => setOverviewSearch(e.target.value)}
+                        placeholder="Cari pelanggan, #order, barang..."
+                        className="pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:border-[#ff2d88] w-56 sm:w-64"
+                      />
                     </div>
-                    <button onClick={() => setActiveTab('orders')} className="text-xs font-bold text-[#ff2d88] hover:underline">
-                      Lihat Semua
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrderStatusFilter('Selesai');
+                        setActiveTab('orders');
+                      }}
+                      className="text-xs font-bold text-[#ff2d88] hover:underline cursor-pointer"
+                    >
+                      Kelola Semua Pesanan
                     </button>
                   </div>
+                </div>
 
-                  <div className="space-y-3.5 max-h-[350px] overflow-y-auto pr-1">
-                    {orders.slice(0, 4).map((ord) => (
-                      <div 
-                        key={ord.id}
-                        className="p-4 bg-slate-50 border border-slate-100 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between hover:border-slate-200 transition-all gap-3"
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 bg-pink-50 flex items-center justify-center rounded-xl border border-pink-100">
-                            <Package className="w-5 h-5 text-[#ff2d88]" />
-                          </div>
-                          <div>
-                            <h4 className="text-xs font-black text-slate-800">{ord.customerName}</h4>
-                            <p className="text-[10px] text-slate-400 font-semibold font-mono mt-0.5">Order #{ord.id} • {ord.items.length} item • {ord.address}</p>
-                            <span className={`inline-block text-[9px] font-extrabold px-2 py-0.5 rounded-md mt-1.5 ${
-                              ord.status === 'Selesai' 
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' 
-                                : ord.status === 'Diantar' 
-                                  ? 'bg-blue-50 text-blue-700 border border-blue-100' 
-                                  : 'bg-amber-50 text-amber-700 border border-amber-100'
-                            }`}>
-                              {ord.status}
-                            </span>
-                          </div>
-                        </div>
+                <div className="overflow-x-auto border border-slate-100 rounded-2xl">
+                  <table className="w-full border-collapse min-w-[920px]">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-100 text-left">
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400">Tanggal</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400">Nama Pelanggan</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400">Alamat</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400">No HP</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400">Nama Barang</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400 text-center">Jumlah</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400 text-right">Harga</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400 text-right">Total Harga</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400 text-right">Keuntungan</th>
+                        <th className="py-3.5 px-3 text-[10px] font-extrabold uppercase tracking-widest text-slate-400 text-center">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
+                      {overviewFilteredRows.map((row) => {
+                        const isEditingRow = editingOrderItemKey === row.rowKey;
+                        const displayPrice = isEditingRow ? editingOrderItemPrice : row.price;
+                        const displayTotal = displayPrice * row.quantity;
+                        const displayProfit = (displayPrice - row.costPrice) * row.quantity;
 
-                        <div className="flex sm:flex-col items-end gap-1 w-full sm:w-auto self-end sm:self-center justify-between bg-white sm:bg-transparent p-2 sm:p-0 rounded-xl">
-                          <span className="text-xs font-black text-[#ff2d88]">
-                            Rp {ord.total.toLocaleString('id-ID')}
-                          </span>
-                          
-                          <div className="flex items-center gap-1.5 mt-1">
-                            {ord.status !== 'Selesai' ? (
-                              <button 
-                                type="button"
-                                onClick={() => handleUpdateStatus(ord.id, ord.status)}
-                                className="px-3 py-1.5 bg-[#ff2d88] hover:bg-[#e05e00] text-white text-[10px] font-bold rounded-lg transition-all shadow-sm cursor-pointer"
-                              >
-                                Ubah Ke {ord.status === 'Diproses' ? 'Diantar' : 'Selesai'}
-                              </button>
-                            ) : (
-                              <span className="text-[10px] font-extrabold text-[#006e2f] bg-[#dfebd5] px-2.5 py-1 rounded-lg flex items-center gap-1">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                Selesai
+                        return (
+                          <tr key={row.rowKey} className="hover:bg-pink-50/20 transition-colors">
+                            <td className="py-3.5 px-3 whitespace-nowrap">
+                              <span className="font-bold text-slate-800 block">{row.date}</span>
+                              {row.time && <span className="text-[10px] text-slate-400 font-semibold">{row.time}</span>}
+                            </td>
+                            <td className="py-3.5 px-3 font-bold text-slate-800">
+                              <span>{row.customerName}</span>
+                              <span className="text-[9px] text-slate-400 font-mono block">#{row.orderId}</span>
+                            </td>
+                            <td className="py-3.5 px-3 text-slate-600 max-w-[170px] truncate" title={row.address}>
+                              {row.address}
+                            </td>
+                            <td className="py-3.5 px-3 font-mono text-slate-600 whitespace-nowrap">
+                              {row.phone}
+                            </td>
+                            <td className="py-3.5 px-3 font-bold text-slate-800">
+                              {row.productName}
+                            </td>
+                            <td className="py-3.5 px-3 text-center font-mono font-black text-slate-800">
+                              {row.quantity}
+                            </td>
+                            <td className="py-3.5 px-3 text-right font-mono text-slate-600 whitespace-nowrap">
+                              {isEditingRow ? (
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={editingOrderItemPrice}
+                                  onChange={(e) => setEditingOrderItemPrice(Number(e.target.value))}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') handleSaveOrderItemPrice(row.orderId, row.itemIndex);
+                                    if (e.key === 'Escape') setEditingOrderItemKey(null);
+                                  }}
+                                  autoFocus
+                                  className="w-24 px-2 py-1 text-right text-xs font-mono font-bold text-slate-800 bg-white border border-[#ff2d88] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#ff2d88]/20"
+                                />
+                              ) : (
+                                <span>Rp {row.price.toLocaleString('id-ID')}</span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3 text-right font-mono font-bold text-slate-800 whitespace-nowrap">
+                              Rp {displayTotal.toLocaleString('id-ID')}
+                            </td>
+                            <td className="py-3.5 px-3 text-right font-mono font-black whitespace-nowrap">
+                              <span className={`px-2 py-0.5 rounded-md text-[11px] ${
+                                displayProfit >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                              }`}>
+                                {displayProfit >= 0 ? '+' : ''}Rp {displayProfit.toLocaleString('id-ID')}
                               </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmDialog({
-                                  title: 'Batalkan Pesanan?',
-                                  message: `Yakin ingin membatalkan dan menghapus pesanan #${ord.id}?`,
-                                  confirmLabel: 'Ya, Batalkan',
-                                  onConfirm: () => {
-                                    if (onDeleteOrder) onDeleteOrder(ord.id);
-                                  }
-                                });
-                              }}
-                              className="p-1.5 border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer flex items-center justify-center"
-                              title="Batalkan Pesanan"
-                            >
-                              <X className="w-3.5 h-3.5 stroke-[2.5]" />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                            </td>
+                            <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                              {isEditingRow ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveOrderItemPrice(row.orderId, row.itemIndex)}
+                                    className="p-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg cursor-pointer transition-colors"
+                                    title="Simpan Harga"
+                                  >
+                                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingOrderItemKey(null)}
+                                    className="p-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg cursor-pointer transition-colors"
+                                    title="Batal"
+                                  >
+                                    <X className="w-3.5 h-3.5 stroke-[2.5]" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingOrderItemKey(row.rowKey);
+                                    setEditingOrderItemPrice(row.price);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-pink-50 hover:bg-[#ff2d88] text-[#ff2d88] hover:text-white border border-pink-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
+                                  title="Edit Harga Khusus"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
 
-                {/* Stock Warning list */}
-                <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
-                  <div className="flex items-center gap-2 pb-3 border-b border-slate-55 flex-shrink-0">
-                    <AlertTriangle className="w-5 h-5 text-rose-500" />
-                    <div>
-                      <h3 className="text-sm font-black text-slate-800 uppercase tracking-wide">Peringatan Stok</h3>
-                      <p className="text-[10px] text-slate-400 font-semibold">Tingkat persediaan rendah di toko</p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 divide-y divide-slate-50 max-h-[260px] overflow-y-auto pr-1">
-                    {products.filter(p => (p.left ?? 0) <= 5).slice(0, 5).map((p) => (
-                      <div key={p.id} className="pt-3 flex items-center justify-between hover:bg-slate-50/25 transition-colors">
-                        <div className="flex items-center gap-2">
-                          <img src={p.image} className="w-8 h-8 rounded-lg object-cover border border-slate-100" alt={p.name} />
-                          <div className="max-w-[120px]">
-                            <h4 className="text-xs font-bold text-slate-700 truncate">{p.name}</h4>
-                            <p className="text-[9px] text-slate-400 font-semibold">{p.category}</p>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-col items-end gap-1">
-                          <span className={`px-2 py-0.5 text-[9px] font-black rounded ${
-                            (p.left ?? 0) === 0 
-                              ? 'bg-rose-100 text-rose-700' 
-                              : 'bg-amber-100 text-amber-700'
-                          }`}>
-                            {(p.left ?? 0) === 0 ? 'Habis' : `${p.left} tersisa`}
-                          </span>
-                          <button 
-                            onClick={() => {
-                              if (onUpdateProductStock) onUpdateProductStock(p.id, 50);
-                              alert(`Stok produk ${p.name} berhasil di-restock ke 50 unit!`);
-                            }}
-                            className="text-[9px] font-black text-blue-600 hover:underline"
-                          >
-                            Isi Ulang +50
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                    {products.filter(p => (p.left ?? 0) <= 5).length === 0 && (
-                      <div className="text-center py-6 text-xs font-bold text-slate-400">
-                        🎉 Semua stok aman &amp; melimpah!
-                      </div>
+                      {overviewFilteredRows.length === 0 && (
+                        <tr>
+                          <td colSpan={10} className="text-center py-12 font-bold text-slate-400">
+                            Belum ada transaksi selesai pada periode {overviewPeriodInfo.subtitle}.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                    {overviewFilteredRows.length > 0 && (
+                      <tfoot>
+                        <tr className="bg-slate-50 border-t-2 border-slate-200 text-xs font-black text-slate-800">
+                          <td colSpan={5} className="py-3.5 px-3 text-right uppercase tracking-wider text-[10px] text-slate-500">
+                            Total ({overviewTableSummary.transactionCount} Transaksi)
+                          </td>
+                          <td className="py-3.5 px-3 text-center font-mono">
+                            {overviewTableSummary.totalQty}
+                          </td>
+                          <td className="py-3.5 px-3 text-right text-slate-400">-</td>
+                          <td className="py-3.5 px-3 text-right font-mono text-[#ff2d88] whitespace-nowrap">
+                            Rp {overviewTableSummary.totalRevenue.toLocaleString('id-ID')}
+                          </td>
+                          <td className="py-3.5 px-3 text-right font-mono text-emerald-700 whitespace-nowrap">
+                            Rp {overviewTableSummary.totalProfit.toLocaleString('id-ID')}
+                          </td>
+                          <td className="py-3.5 px-3" />
+                        </tr>
+                      </tfoot>
                     )}
-                  </div>
-
-                  <button 
-                    onClick={() => {
-                      products.forEach(p => {
-                        if (onUpdateProductStock && (p.left ?? 0) <= 5) {
-                          onUpdateProductStock(p.id, 50);
-                        }
-                      });
-                      alert('Mengisi penuh semua stok yang berada di tingkat kritis!');
-                    }}
-                    className="w-full py-3 bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all"
-                  >
-                    <Activity className="w-4.5 h-4.5 text-[#ff2d88]" />
-                    Isi Semua Stok Kritis
-                  </button>
+                  </table>
                 </div>
-
               </div>
 
               {/* Quick Actions Grid panels */}
@@ -1875,43 +2194,88 @@ export default function AdminDashboard({
                   <Megaphone className="w-5 h-5 text-emerald-600" />
                   <span>Atur Harga Promo</span>
                 </h3>
-                <button onClick={() => setShowFlashSaleModal(false)} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowFlashSaleModal(false);
+                    setPromoSearch('');
+                  }}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
               <div className="space-y-4 text-xs font-bold text-slate-500">
-                <div className="space-y-3">
-                  <label>Pilih Produk &amp; Tentukan Harga Promo</label>
-                  <div className="max-h-80 overflow-y-auto border border-slate-200 rounded-xl p-2 space-y-2">
-                    {products.map(p => (
-                      <div key={p.id} className="flex items-center gap-3 p-2 hover:bg-slate-50 rounded-lg">
-                        <input 
-                          type="checkbox" 
-                          checked={!!p.isFlashSale} 
-                          onChange={() => onUpdateProductFlashSale?.(p.id, !p.isFlashSale, p.isFlashSale ? undefined : p.price)}
-                        />
-                        <div className="flex-grow flex flex-col">
-                          <span>{p.name} (Asli: Rp {(p.originalPrice || p.price).toLocaleString('id-ID')})</span>
-                          {p.isFlashSale && (
-                            <input 
-                              type="number" 
-                              value={p.price} 
-                              onChange={(e) => {
-                                const val = parseInt(e.target.value);
-                                if (!isNaN(val)) {
-                                  onUpdateProductFlashSale?.(p.id, true, val);
-                                }
-                              }}
-                              className="w-full p-1.5 mt-1 border border-slate-200 rounded"
-                              placeholder="Masukkan Harga Promo"
-                            />
-                          )}
-                        </div>
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label>Pilih Produk &amp; Tentukan Harga Promo</label>
+                    <span className="text-[10px] font-bold text-slate-400">Urut A–Z</span>
+                  </div>
+
+                  {/* Kolom Pencarian Produk Promo */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={promoSearch}
+                      onChange={(e) => setPromoSearch(e.target.value)}
+                      placeholder="Cari nama produk..."
+                      className="w-full pl-8 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:border-[#ff2d88]"
+                    />
+                    {promoSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setPromoSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        title="Hapus pencarian"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-xl p-2 space-y-2">
+                    {promoProducts.length === 0 ? (
+                      <div className="py-8 text-center text-xs font-semibold text-slate-400">
+                        Produk tidak ditemukan.
                       </div>
-                    ))}
+                    ) : (
+                      promoProducts.map(p => (
+                        <div key={p.id} className="flex items-center gap-3 p-2 hover:bg-slate-50 rounded-lg">
+                          <input 
+                            type="checkbox" 
+                            checked={!!p.isFlashSale} 
+                            onChange={() => onUpdateProductFlashSale?.(p.id, !p.isFlashSale, p.isFlashSale ? undefined : p.price)}
+                          />
+                          <div className="flex-grow flex flex-col">
+                            <span>{p.name} (Asli: Rp {(p.originalPrice || p.price).toLocaleString('id-ID')})</span>
+                            {p.isFlashSale && (
+                              <input 
+                                type="number" 
+                                value={p.price} 
+                                onChange={(e) => {
+                                  const val = parseInt(e.target.value);
+                                  if (!isNaN(val)) {
+                                    onUpdateProductFlashSale?.(p.id, true, val);
+                                  }
+                                }}
+                                className="w-full p-1.5 mt-1 border border-slate-200 rounded"
+                                placeholder="Masukkan Harga Promo"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
 
                 <button 
-                  onClick={() => setShowFlashSaleModal(false)}
+                  type="button"
+                  onClick={() => {
+                    setShowFlashSaleModal(false);
+                    setPromoSearch('');
+                  }}
                   className="w-full h-12 bg-[#ff2d88] hover:bg-[#e05e00] text-white rounded-xl text-xs font-bold shadow-md cursor-pointer transition-colors pt-1"
                 >
                   Selesai
